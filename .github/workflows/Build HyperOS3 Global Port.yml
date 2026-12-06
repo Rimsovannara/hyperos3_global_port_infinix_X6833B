@@ -118,7 +118,7 @@ jobs:
           AVAILABLE=$("$TOOLS_DIR/payload-dumper-go" -l "$WORK_DIR/donor.zip" || true)
           echo "$AVAILABLE"
           PARTS="system,product,system_ext"
-          for opt in mi_ext mi_product; do
+          for opt in mi_ext mi_product vendor; do
             if echo "$AVAILABLE" | grep -qw "$opt"; then
               PARTS="${PARTS},${opt}"
             fi
@@ -146,7 +146,22 @@ jobs:
               rm -f "$IMG"
             fi
           done
-          ls -la "$WORK_DIR/extracted" "$WORK_DIR/extracted/config"
+          # Harvest ONLY vendor/etc/device_features/*.xml from donor vendor (never flashed or bundled)
+          if [ -f "$WORK_DIR/raw_imgs/vendor.img" ]; then
+            mkdir -p "$WORK_DIR/vendor_tmp" "$WORK_DIR/extracted/donor_vendor_features"
+            python3 scripts/unpack_image.py \
+              --image "$WORK_DIR/raw_imgs/vendor.img" \
+              --part vendor \
+              --out-dir "$WORK_DIR/vendor_tmp" \
+              --extract-erofs "$TOOLS_DIR/extract.erofs"
+            for df_dir in "$WORK_DIR/vendor_tmp/vendor/etc/device_features" "$WORK_DIR/vendor_tmp/vendor/odm/etc/device_features"; do
+              if [ -d "$df_dir" ]; then
+                cp -v "$df_dir/"*.xml "$WORK_DIR/extracted/donor_vendor_features/" || true
+              fi
+            done
+            rm -rf "$WORK_DIR/vendor_tmp" "$WORK_DIR/raw_imgs/vendor.img"
+          fi
+          ls -la "$WORK_DIR/extracted" "$WORK_DIR/extracted/config" "$WORK_DIR/extracted/donor_vendor_features" || true
           df -h
 
       - name: Apply HyperOS 3 Global -> Infinix Note 30 (X6833B) port patches
@@ -212,12 +227,41 @@ jobs:
             echo "::error::Repacked system.img has broken /system/bin/init SELinux context!"
             exit 1
           fi
+          if grep -Eq '[[:space:]](<<none>>|u:object_r:unlabeled)' "$WORK_DIR/verify_sys/config/system_file_contexts"; then
+            echo "::error::Repacked system.img contains unlabeled or <<none>> SELinux entries!"
+            grep -E '[[:space:]](<<none>>|u:object_r:unlabeled)' "$WORK_DIR/verify_sys/config/system_file_contexts" | head -n 20
+            exit 1
+          fi
           rm -rf "$WORK_DIR/verify_sys"
 
           for part in product system_ext; do
             mkdir -p "$WORK_DIR/verify_part"
             "$TOOLS_DIR/extract.erofs" -i "$WORK_DIR/repacked/${part}.img" -o "$WORK_DIR/verify_part" -x
             (cd "$WORK_DIR/verify_part" && sha256sum --check "$WORK_DIR/${part}.sha256")
+            FC_VERIFY="$WORK_DIR/verify_part/config/${part}_file_contexts"
+            if grep -Eq '[[:space:]](<<none>>|u:object_r:unlabeled)' "$FC_VERIFY"; then
+              echo "::error::Repacked ${part}.img contains unlabeled or <<none>> SELinux entries!"
+              grep -E '[[:space:]](<<none>>|u:object_r:unlabeled)' "$FC_VERIFY" | head -n 20
+              exit 1
+            fi
+            if [ "$part" = "product" ]; then
+              for req_lbl in \
+                'priv.*app/GoogleDialer_arm64[[:space:]]+u:object_r:system_file:s0' \
+                'priv.*app/Messages_arm64_xhdpi[[:space:]]+u:object_r:system_file:s0' \
+                'priv.*app/MiuiCalendarGlobal[[:space:]]+u:object_r:system_file:s0' \
+                'etc/device_features/Infinix.*X6833B.*xml[[:space:]]+u:object_r:system_file:s0' \
+                'overlay/X6833BFrameworkResOverlay.*apk[[:space:]]+u:object_r:system_file:s0'; do
+                if ! grep -Eq "$req_lbl" "$FC_VERIFY"; then
+                  echo "::error::Repacked product.img missing valid SELinux label matching: $req_lbl"
+                  exit 1
+                fi
+              done
+              if ! grep -q 'name="screen_effect_supported"' "$WORK_DIR/verify_part/product/etc/device_features/Infinix-X6833B.xml"; then
+                echo "::error::Infinix-X6833B.xml missing screen_effect_supported (required for DisplayFeatureManagerService)!"
+                exit 1
+              fi
+              echo "Verified product.img SELinux labels on mi_ext apps + Infinix-X6833B.xml OK!"
+            fi
             rm -rf "$WORK_DIR/verify_part"
           done
 

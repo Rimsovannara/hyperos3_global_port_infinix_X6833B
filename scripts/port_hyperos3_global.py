@@ -222,20 +222,53 @@ def apply_debloat(work_dir: Path, debloat_file: Path, stats: dict) -> None:
 
 
 def patch_device_features_xml(work_dir: Path, stats: dict) -> None:
-    """Generate /product/etc/device_features/Infinix-X6833B.xml from donor XML (emerald.xml or first *.xml)."""
+    """Generate /product/etc/device_features/Infinix-X6833B.xml for X6833B IPS LCD + MT6789.
+
+    emerald_global splits device_features across donor vendor/etc/device_features/emerald.xml
+    (full 100+ HyperOS 3 flags including screen_effect_supported) and product/etc/device_features/
+    emerald.xml (camera overrides). Since X6833B retains stock Infinix vendor (which lacks Xiaomi's
+    vendor device_features XML), we merge donor_vendor_features/emerald.xml (if extracted) with
+    product/etc/device_features/emerald.xml and apply safe X6833B IPS LCD / side-FP overrides.
+    """
     feat_dir = work_dir / "product" / "etc" / "device_features"
     dst = feat_dir / "Infinix-X6833B.xml"
+
+    vendor_feat_dir = work_dir / "donor_vendor_features"
+    vendor_src = None
+    if vendor_feat_dir.exists():
+        for name in ("emerald.xml", "tanzanite.xml"):
+            if (vendor_feat_dir / name).exists():
+                vendor_src = vendor_feat_dir / name
+                break
+        if vendor_src is None:
+            vxmls = sorted(vendor_feat_dir.glob("*.xml"))
+            if vxmls:
+                vendor_src = vxmls[0]
+
     candidates = [feat_dir / "emerald.xml", feat_dir / "tanzanite.xml"]
-    src = next((c for c in candidates if c.exists()), None)
-    if src is None and feat_dir.exists():
+    prod_src = next((c for c in candidates if c.exists()), None)
+    if prod_src is None and feat_dir.exists():
         xmls = sorted(p for p in feat_dir.glob("*.xml") if p.name != "Infinix-X6833B.xml")
         if xmls:
-            src = xmls[0]
+            prod_src = xmls[0]
+
+    src = vendor_src or prod_src
     if src is None:
-        raise FileNotFoundError(f"Donor device_features XML not found in: {feat_dir}")
+        raise FileNotFoundError(f"Donor device_features XML not found in {feat_dir} or {vendor_feat_dir}")
 
     tree = ET.parse(src, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
     root = tree.getroot()
+
+    # If vendor emerald.xml was our base, merge product emerald.xml overrides on top
+    if vendor_src is not None and prod_src is not None:
+        prod_tree = ET.parse(prod_src, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+        for node in list(prod_tree.getroot()):
+            name = node.get("name")
+            if not name:
+                continue
+            for existing in [n for n in root if n.get("name") == name]:
+                root.remove(existing)
+            root.append(node)
 
     def feature(tag: str, name: str) -> ET.Element:
         matches = [node for node in root if node.get("name") == name]
@@ -249,16 +282,31 @@ def patch_device_features_xml(work_dir: Path, stats: dict) -> None:
         return ET.SubElement(root, tag, {"name": name})
 
     updates = {
+        # CRITICAL: Enables DisplayFeatureManagerService ("displayfeature" binder service),
+        # preventing com.miui.powerkeeper DisplayFeatureManager.setScreenEffect() NPE crash loop.
+        ("integer", "screen_effect_supported"): "1",
+        ("bool", "support_displayfeature_hidl"): "false",
+        ("bool", "is_mediatek"): "true",
+        # X6833B IPS LCD + side FP (disable donor AMOLED AOD, FOD, IR, OLED HDR/DC flags)
         ("bool", "support_aod"): "false",
+        ("bool", "support_aod_fullscreen"): "false",
+        ("bool", "aod_support_ambient_display_clock"): "false",
         ("bool", "support_ir"): "false",
         ("integer", "fod_solution"): "0",
+        ("bool", "support_screen_fingerprint"): "false",
+        ("bool", "is_oled"): "false",
+        ("bool", "support_oled_panel"): "false",
+        ("bool", "support_dc_backlight"): "false",
         ("bool", "support_hdr_hbm_brighten"): "false",
         ("bool", "support_dolby_version_brighten"): "false",
         ("bool", "support_manual_brightness_boost"): "false",
         ("bool", "support_hdr_enhance"): "false",
         ("bool", "support_gallery_hdr"): "false",
         ("bool", "support_true_color"): "false",
+        ("bool", "support_truetone"): "false",
+        ("bool", "support_display_expert_mode"): "false",
         ("bool", "support_smart_fps"): "false",
+        ("bool", "support_video_dfps"): "false",
         ("bool", "support_power_seg_bpf_track"): "false",
         ("bool", "support_power_seg_thermal_log_track"): "false",
         ("integer", "cpu_max_freq"): "220",
@@ -275,10 +323,18 @@ def patch_device_features_xml(work_dir: Path, stats: dict) -> None:
         ET.SubElement(fps, "item").text = value
 
     applied = len(updates) + 1
+    feat_dir.mkdir(parents=True, exist_ok=True)
     ET.indent(tree, space="    ")
     tree.write(dst, encoding="utf-8", xml_declaration=True)
-    log(f"Generated {dst.relative_to(work_dir)} from {src.name} ({applied} X6833B hardware adjustments)")
+    total_nodes = sum(1 for n in root if isinstance(n.tag, str))
+    log(
+        f"Generated {dst.relative_to(work_dir)} from "
+        f"{'vendor+' + prod_src.name if (vendor_src and prod_src) else src.name} "
+        f"({total_nodes} total features, {applied} X6833B adjustments)"
+    )
     stats["device_features_source"] = src.name
+    stats["device_features_vendor_base"] = bool(vendor_src)
+    stats["device_features_total_entries"] = total_nodes
     stats["device_features_xml"] = "product/etc/device_features/Infinix-X6833B.xml"
     stats["device_features_adjustments"] = applied
 
@@ -655,6 +711,30 @@ def unescape_fc_path(pat: str) -> str:
     return re.sub(r"\\(.)", r"\1", pat)
 
 
+def is_valid_selinux_ctx(ctx: str) -> bool:
+    """Accept only real Android SELinux file contexts; reject <<none>>, unlabeled, and mi_ext labels."""
+    c = ctx.strip()
+    if not c or any(ch.isspace() for ch in c):
+        return False
+    if not c.startswith("u:object_r:"):
+        return False
+    low = c.lower()
+    if "unlabeled" in low or "<<none>>" in low or "mi_ext" in low:
+        return False
+    return True
+
+
+def default_selinux_ctx(part: str, rel: str) -> str:
+    norm = rel.lstrip("/")
+    if part != "system" and norm.startswith(f"{part}/"):
+        norm = norm[len(part) + 1:]
+    if part == "system" and "/" not in norm:
+        return "u:object_r:rootfs:s0"
+    if "/lib/" in f"/{norm}" or "/lib64/" in f"/{norm}" or norm.endswith(".so"):
+        return "u:object_r:system_lib_file:s0"
+    return "u:object_r:system_file:s0"
+
+
 def load_extra_metadata(work_dir: Path, extra_parts: tuple[str, ...]) -> tuple[dict[str, str], dict[str, str]]:
     cfg_dir = work_dir / "config"
     extra_fs: dict[str, str] = {}
@@ -670,10 +750,15 @@ def load_extra_metadata(work_dir: Path, extra_parts: tuple[str, ...]) -> tuple[d
         for ln in load_lines(cfg_dir / f"{ep}_file_contexts"):
             parts = ln.strip().split()
             if len(parts) >= 2 and not ln.strip().startswith("#"):
+                ctx = parts[-1]
+                # emerald_global's mi_ext.img has no per-inode SELinux xattrs so extract.erofs
+                # emits "<<none>>"; never propagate <<none>> or unlabeled into product/system_ext!
+                if not is_valid_selinux_ctx(ctx):
+                    continue
                 norm = unescape_fc_path(parts[0]).lstrip("/")
                 if norm.startswith(f"{ep}/"):
                     norm = norm[len(ep) + 1:]
-                extra_fc[norm] = parts[-1]
+                extra_fc[norm] = ctx
     return extra_fs, extra_fc
 
 
@@ -689,16 +774,27 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
         if s:
             existing_fs[s.split()[0]] = s
 
-    existing_fc = load_lines(fc_cfg)
+    existing_fc: list[str] = []
     fc_exact: set[str] = set()
     fc_unescaped: set[str] = set()
-    for ln in existing_fc:
+    sanitized_fc = 0
+    for ln in load_lines(fc_cfg):
         s = ln.strip()
         if not s or s.startswith("#"):
+            existing_fc.append(ln)
             continue
-        pat = s.split()[0]
+        parts = s.split()
+        pat = parts[0]
+        ctx = parts[-1] if len(parts) >= 2 else ""
+        unesc = unescape_fc_path(pat)
+        if not is_valid_selinux_ctx(ctx):
+            ctx = default_selinux_ctx(part, unesc)
+            existing_fc.append(f"{pat} {ctx}")
+            sanitized_fc += 1
+        else:
+            existing_fc.append(ln)
         fc_exact.add(pat)
-        fc_unescaped.add(unescape_fc_path(pat))
+        fc_unescaped.add(unesc)
 
     walk_entries: list[tuple[str, Path]] = []
     for root, dirs, files in os.walk(part_dir, followlinks=False):
@@ -719,13 +815,6 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
     fs_scores = {name: sum(1 for r in sample_rels if fn(r) in existing_fs) for name, fn in fs_templates}
     best_fs_name, best_fs_fn = max(fs_templates, key=lambda kv: fs_scores[kv[0]])
 
-    fc_templates = [
-        ("slash_rel", lambda r: f"/{r}"),
-        ("slash_part_rel", lambda r: f"/{part}/{r}"),
-    ]
-    fc_scores = {name: sum(1 for r in sample_rels if fn(r) in fc_unescaped) for name, fn in fc_templates}
-    best_fc_name, best_fc_fn = max(fc_templates, key=lambda kv: fc_scores[kv[0]])
-
     mount_point = f"/{part}" if "part_rel" in best_fs_name else "/"
     mkfs_opts_file = cfg_dir / f"{part}_mkfs_options"
     if mkfs_opts_file.exists():
@@ -737,6 +826,16 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
         if mp_txt:
             mount_point = mp_txt
     (cfg_dir / f"{part}_mount_point").write_text(mount_point + "\n", encoding="utf-8")
+
+    # Match file_contexts prefix strictly to mkfs.erofs --mount-point (avoid prefix mismatch)
+    mp_norm = mount_point.rstrip("/")
+    best_fc_fn = (lambda r: f"/{r}") if not mp_norm else (lambda r: f"{mp_norm}/{r}")
+    root_fc = "/" if not mp_norm else mp_norm
+    if root_fc not in fc_unescaped:
+        root_ctx = "u:object_r:rootfs:s0" if part == "system" else "u:object_r:system_file:s0"
+        existing_fc.insert(0, f"{root_fc} {root_ctx}")
+        fc_exact.add(root_fc)
+        fc_unescaped.add(root_fc)
 
     new_fs_lines: list[str] = []
     seen_keys: set[str] = set()
@@ -775,14 +874,11 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
         if fc_raw not in fc_unescaped:
             fc_pat = "/" + re.escape(fc_raw.lstrip("/"))
             if fc_pat not in fc_exact:
-                if mi_rel in extra_fc:
-                    ctx = extra_fc[mi_rel]
-                elif part == "system" and "/" not in rel:
-                    ctx = "u:object_r:rootfs:s0"
-                elif "/lib/" in f"/{rel}" or "/lib64/" in f"/{rel}":
-                    ctx = "u:object_r:system_lib_file:s0"
+                cand_ctx = extra_fc.get(mi_rel, "")
+                if is_valid_selinux_ctx(cand_ctx):
+                    ctx = cand_ctx
                 else:
-                    ctx = "u:object_r:system_file:s0"
+                    ctx = default_selinux_ctx(part, rel)
                 existing_fc.append(f"{fc_pat} {ctx}")
                 fc_exact.add(fc_pat)
                 fc_unescaped.add(fc_raw)
@@ -792,7 +888,8 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
     hit_pct = (100.0 * matched_fs / total_entries) if total_entries else 100.0
     log(
         f"Synced {part} EROFS configs: preserved {matched_fs}/{total_entries} ({hit_pct:.1f}%), "
-        f"+{fallback_fs} fallback fs_config, +{added_fc} file_contexts, mp={mount_point}"
+        f"+{fallback_fs} fallback fs_config, +{added_fc} file_contexts, "
+        f"sanitized={sanitized_fc}, mp={mount_point}"
     )
     if existing_fs and total_entries >= 50 and hit_pct < 80.0:
         raise RuntimeError(f"fs_config match rate for {part} is only {hit_pct:.1f}%! Refusing to pack.")
