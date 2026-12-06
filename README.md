@@ -3,7 +3,7 @@
 Automated GitHub Actions porting pipeline that builds a clean **HyperOS 3 Global (`OS3.0.308.0.WNFMIXM` / Android 16)** recovery-flashable dynamic-partition ROM for the **Infinix Note 30 (`X6833B`, MediaTek Helio G99 `MT6789`)**, ported from an **exact 1:1 Helio G99 donor** (`emerald_global` — Redmi Note 13 Pro 4G / POCO M6 Pro).
 
 > **1-Click Single Flashable ZIP (SourceForge Global Mirrors):**
-> [Download from SourceForge (`HyperOS3-Global/`)](https://sourceforge.net/projects/hyperos4-infinix-x6833b/files/HyperOS3-Global/)
+> [Download from SourceForge (`HyperOS3-Global/`)](https://sourceforge.net/projects/infinix-x6833b-roms/files/HyperOS3-Global/)
 
 > **Status:** Automated CI build with full EROFS permission, SELinux context, SHA-256, and super partition budget verification. Hardware testing on `X6833B` is recommended after backing up your data. Does **not** include root (preserves any existing KernelSU-Next / Magisk on `boot`).
 
@@ -38,7 +38,7 @@ Automated GitHub Actions porting pipeline that builds a clean **HyperOS 3 Global
 
 ## Flashing Instructions
 
-1. Download the single `.zip` from [SourceForge (`HyperOS3-Global/`)](https://sourceforge.net/projects/hyperos4-infinix-x6833b/files/HyperOS3-Global/) (or GitHub Releases).
+1. Download the single `.zip` from [SourceForge (`HyperOS3-Global/`)](https://sourceforge.net/projects/infinix-x6833b-roms/files/HyperOS3-Global/) (or GitHub Releases).
 2. Boot into **OrangeFox, TWRP, PBRP, or SHRP** recovery.
 3. Flash the ZIP directly.
 4. **First install / coming from another ROM:** go to **Wipe → Format Data** → type `yes`.
