@@ -253,6 +253,12 @@ jobs:
                 'overlay/X6833BFrameworkResOverlay.*apk[[:space:]]+u:object_r:system_file:s0'; do
                 if ! grep -Eq "$req_lbl" "$FC_VERIFY"; then
                   echo "::error::Repacked product.img missing valid SELinux label matching: $req_lbl"
+                  echo "--- input product_file_contexts sample ---"
+                  head -n 10 "$WORK_DIR/extracted/config/product_file_contexts" || true
+                  grep -iE 'GoogleDialer|Messages_arm64' "$WORK_DIR/extracted/config/product_file_contexts" | head -n 10 || true
+                  echo "--- verified product_file_contexts sample ---"
+                  head -n 10 "$FC_VERIFY" || true
+                  grep -iE 'GoogleDialer|Messages_arm64' "$FC_VERIFY" | head -n 10 || true
                   exit 1
                 fi
               done

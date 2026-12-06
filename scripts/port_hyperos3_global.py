@@ -707,6 +707,19 @@ def install_x6833b_overlays(work_dir: Path, repo_dir: Path, build_tools_dir: Pat
     stats["x6833b_overlays"] = installed
 
 
+_ERE_SPECIAL = re.compile(r"([.\\+*?\[\]^$(){}|])")
+
+
+def escape_fc_path(path: str) -> str:
+    """Escape only POSIX ERE metacharacters for file_contexts (never '-' or '/').
+
+    Python's re.escape() escapes '-' as '\\-', which breaks mkfs.erofs/libselinux
+    stem matching on top-level hyphenated directories like /priv-app and /data-app,
+    leaving merged mi_ext APKs with xic=0 (unlabeled -> Permission denied).
+    """
+    return _ERE_SPECIAL.sub(r"\\\1", path)
+
+
 def unescape_fc_path(pat: str) -> str:
     return re.sub(r"\\(.)", r"\1", pat)
 
@@ -722,6 +735,19 @@ def is_valid_selinux_ctx(ctx: str) -> bool:
     if "unlabeled" in low or "<<none>>" in low or "mi_ext" in low:
         return False
     return True
+
+
+def is_safe_system_ctx(ctx: str) -> bool:
+    """Only allow standard system/product/system_ext file labels when merging from mi_ext."""
+    return ctx in {
+        "u:object_r:system_file:s0",
+        "u:object_r:system_lib_file:s0",
+        "u:object_r:system_aconfig_storage_file:s0",
+        "u:object_r:system_seccomp_policy_file:s0",
+        "u:object_r:system_security_cacerts_file:s0",
+        "u:object_r:system_linker_exec:s0",
+        "u:object_r:system_bootstrap_lib_file:s0",
+    }
 
 
 def default_selinux_ctx(part: str, rel: str) -> str:
@@ -872,10 +898,10 @@ def sync_erofs_configs(work_dir: Path, part: str, extra_fs: dict[str, str], extr
 
         fc_raw = best_fc_fn(rel)
         if fc_raw not in fc_unescaped:
-            fc_pat = "/" + re.escape(fc_raw.lstrip("/"))
+            fc_pat = "/" + escape_fc_path(fc_raw.lstrip("/"))
             if fc_pat not in fc_exact:
                 cand_ctx = extra_fc.get(mi_rel, "")
-                if is_valid_selinux_ctx(cand_ctx):
+                if is_safe_system_ctx(cand_ctx):
                     ctx = cand_ctx
                 else:
                     ctx = default_selinux_ctx(part, rel)

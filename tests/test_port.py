@@ -97,9 +97,11 @@ class HyperOS3GlobalPortTests(unittest.TestCase):
         fc_txt = fc_cfg.read_text(encoding="utf-8")
         self.assertNotIn("<<none>>", fc_txt)
         self.assertNotIn("u:object_r:unlabeled", fc_txt)
+        self.assertNotIn("\\-", fc_txt)
         self.assertIn("/bad_entry u:object_r:system_file:s0", fc_txt)
-        self.assertIn("GoogleDialer_arm64 u:object_r:system_file:s0", fc_txt)
-        self.assertIn("libfoo\\.so u:object_r:system_lib_file:s0", fc_txt)
+        self.assertIn("/priv-app/GoogleDialer_arm64 u:object_r:system_file:s0", fc_txt)
+        self.assertIn("/priv-app/GoogleDialer_arm64/GoogleDialer_arm64\\.apk u:object_r:system_file:s0", fc_txt)
+        self.assertIn("/lib64/libfoo\\.so u:object_r:system_lib_file:s0", fc_txt)
 
     def test_vintf_and_init_rc(self) -> None:
         stats: dict = {}
